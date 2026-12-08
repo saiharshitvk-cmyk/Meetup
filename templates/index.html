@@ -1,0 +1,71 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>MeetUp</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+:root{--bg:#0f1624;--card:#18223a;--line:#27345a;--fg:#e8ecf5;--mut:#8b97b5;--acc:#4f8cff}
+*{box-sizing:border-box}body{margin:0;font:15px system-ui,sans-serif;background:var(--bg);color:var(--fg)}
+h1,h2,h3{margin:.2em 0}button,input,select{font:inherit;border-radius:10px;border:1px solid var(--line);padding:9px 12px;background:var(--card);color:var(--fg)}
+button{cursor:pointer}button.p{background:var(--acc);border-color:var(--acc)}.mut{color:var(--mut)}
+#home{max-width:460px;margin:8vh auto;padding:16px;display:grid;gap:10px}
+#home .box{background:var(--card);padding:16px;border-radius:14px;display:grid;gap:8px}
+#app{display:none;height:100vh;grid-template-columns:340px 1fr}
+#side{padding:14px;overflow:auto;display:grid;gap:10px;align-content:start;border-right:1px solid var(--line)}
+#map{height:100vh}.card{background:var(--card);padding:10px;border-radius:12px;border:1px solid var(--line)}
+.card.sel{border-color:var(--acc)}.row{display:flex;gap:6px;flex-wrap:wrap}
+@media(max-width:760px){ #app{grid-template-columns:1fr;grid-template-rows:45vh 1fr;height:auto}#map{height:45vh;order:-1}#side{border:0}}
+</style></head><body>
+<div id="home"><h1>MeetUp</h1><p class="mut">Find the middle. Find your place.</p>
+<div class="box"><h3>Create a group</h3><input id="gn" placeholder="Group name"><input id="yn" placeholder="Your name"><button class="p" onclick="create()">Create</button></div>
+<div class="box"><h3>Join with a code</h3><input id="jc" placeholder="Invite code"><button onclick="location='/g/'+jc.value.trim()">Open</button></div>
+<p id="he" class="mut"></p></div>
+<div id="app"><div id="side"></div><div id="map"></div></div>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+{% raw %}<script>
+const $=id=>document.getElementById(id);
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const code=location.pathname.startsWith('/g/')?location.pathname.split('/')[2]:null;
+let tok=code&&localStorage.getItem('t_'+code),map,ml,pl,pin=false,data,focus=0;
+async function api(m,u,b){const r=await fetch(u,{method:m,headers:{'Content-Type':'application/json','X-Token':tok||''},body:b?JSON.stringify(b):undefined});
+ const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.error||r.status);return j}
+async function create(){try{const j=await api('POST','/api/groups',{name:$('gn').value,your_name:$('yn').value});
+ localStorage.setItem('t_'+j.code,j.token);location='/g/'+j.code}catch(e){$('he').textContent=e.message}}
+const min=s=>Math.round(s/60)+' min';
+async function start(){
+ if(!code)return;$('home').style.display='none';
+ if(!tok){const n=prompt('Your name?');if(!n){location='/';return}
+  try{tok=(await api('POST',`/api/groups/${code}/join`,{name:n})).token;localStorage.setItem('t_'+code,tok)}catch(e){alert(e.message);location='/';return}}
+ $('app').style.display='grid';
+ map=L.map('map').setView([17.385,78.4867],11);
+ L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{attribution:'© OpenStreetMap'}).addTo(map);
+ ml=L.layerGroup().addTo(map);pl=L.layerGroup().addTo(map);
+ map.on('click',async e=>{if(!pin)return;pin=false;await api('POST',`/api/groups/${code}/location`,{lat:e.latlng.lat,lon:e.latlng.lng});refresh()});
+ refresh();setInterval(refresh,5000)}
+async function refresh(){try{data=await api('GET','/api/groups/'+code);draw()}catch(e){$('side').innerHTML='<p>'+esc(e.message)+'</p>'}}
+function gps(){navigator.geolocation?navigator.geolocation.getCurrentPosition(async p=>{await api('POST',`/api/groups/${code}/location`,{lat:p.coords.latitude,lon:p.coords.longitude});refresh()},()=>alert('Location permission denied')):alert('No geolocation')}
+async function opt(){$('go').textContent='Calculating…';try{await api('POST',`/api/groups/${code}/optimize`,{mode:$('mode').value});focus=0}catch(e){alert(e.message)}refresh()}
+async function pick(i){await api('POST',`/api/groups/${code}/select`,{index:i});refresh()}
+function draw(){
+ const d=data,r=d.result,mem=d.members;
+ let h=`<h2>${esc(d.name)}</h2><div class="card mut">Invite: <b style="color:var(--fg)">${esc(location.origin)}/g/${esc(code)}</b>
+ <br><button onclick="navigator.clipboard.writeText(location.href)">Copy link</button></div>
+ <div class="card"><b>Friends</b>${mem.map(m=>`<div>${m.lat!=null?'📍':'⏳'} ${esc(m.name)}${m.id==d.me?' (you)':''}</div>`).join('')}</div>
+ <div class="row"><button onclick="gps()">Use my GPS</button><button onclick="pin=true;alert('Tap the map to drop your pin')">Drop pin</button>
+ <button onclick="api('DELETE','/api/groups/${esc(code)}/location').then(refresh)">Remove mine</button></div>
+ <div class="row"><select id="mode"><option value="balanced">Balanced</option><option value="fastest">Fastest</option><option value="fairest">Fairest</option></select>
+ <button class="p" id="go" onclick="opt()">Find best spot</button></div>`;
+ if(r){h+=`<b>Top spots (${esc(r.mode)})</b>`+r.options.map((o,i)=>`<div class="card ${r.chosen===i?'sel':''}" onclick="focus=${i};draw()">
+  <b>Option ${i+1}${r.chosen===i?' ✅ chosen':''}</b><div class="mut">avg ${min(o.avg)} · max ${min(o.max)} · total ${min(o.total)} <small>(${o.source})</small></div>
+  <small>${r.names.map((n,k)=>esc(n)+' '+min(o.times[k])).join(' · ')}</small><br><button onclick="event.stopPropagation();pick(${i})">Choose this</button></div>`).join('');
+  const o=r.options[focus]||r.options[0];
+  h+=`<b>Nearby option ${focus+1}</b>`+(o.places.length?o.places.map(p=>`<div class="card"><b>${esc(p.name)}</b> <span class="mut">${esc(p.category)} · ${p.distance_m} m</span>
+  ${p.address?'<br>'+esc(p.address):''}${p.opening_hours?'<br><small>'+esc(p.opening_hours)+'</small>':''}<br><a style="color:var(--acc)" target="_blank" rel="noopener" href="${p.directions}">Directions</a></div>`).join(''):'<div class="mut">No places found (OpenStreetMap may be busy).</div>')}
+ const keep=$('mode')&&$('mode').value;$('side').innerHTML=h;if(keep)$('mode').value=keep;else if(r)$('mode').value=r.mode;
+ ml.clearLayers();pl.clearLayers();const b=[];
+ mem.filter(m=>m.lat!=null).forEach(m=>{L.circleMarker([m.lat,m.lon],{color:'#4f8cff',fillOpacity:.9,radius:8}).bindPopup(esc(m.name)).addTo(ml);b.push([m.lat,m.lon])});
+ if(r)r.options.forEach((o,i)=>{const c=['#2ecc71','#a66bff','#ff9f43'][i];
+  L.circleMarker([o.lat,o.lon],{color:c,fillOpacity:1,radius:i===focus?13:9}).bindPopup('Option '+(i+1)).addTo(ml);b.push([o.lat,o.lon]);
+  if(i===focus){o.places.forEach(p=>L.circleMarker([p.lat,p.lon],{color:'#999',radius:5}).bindPopup(esc(p.name)+' · '+esc(p.category)).addTo(pl));
+   mem.filter(m=>m.lat!=null).forEach(m=>L.polyline([[m.lat,m.lon],[o.lat,o.lon]],{color:c,weight:2,dashArray:'4'}).addTo(pl))}});
+ if(b.length&&!window._fit){map.fitBounds(b,{padding:[40,40]});window._fit=1}}
+start();
+</script>{% endraw %}</body></html>
